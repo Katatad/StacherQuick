@@ -1,6 +1,6 @@
-"""StacherQuick native messaging host.
+"""StacherQuick native messaging host (Firefox and Chromium use the same framing).
 
-Talks to the browser extension over stdin/stdout (Chrome native messaging framing)
+Talks to the browser extension over stdin/stdout (native messaging framing)
 and runs yt-dlp / ffmpeg / deno: Stacher7's copies if installed, else StacherQuick\tools or PATH.
 
 One process per browser port. A download runs in a worker thread so the main loop

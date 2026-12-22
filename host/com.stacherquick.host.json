@@ -3,5 +3,5 @@
   "description": "StacherQuick - runs Stacher7's yt-dlp",
   "path": "host.bat",
   "type": "stdio",
-  "allowed_origins": ["chrome-extension://dmjfmkbmjpkebgbmiekcmdfchlikibgj/"]
+  "allowed_extensions": ["{5f3c1e2a-9b7d-4a6e-8c0f-2d1b3a4c5e6f}"]
 }
