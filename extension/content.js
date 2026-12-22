@@ -10,16 +10,37 @@
   ];
   // Rows we add are tagged with this, so after an extension update the page's leftover
   // rows from the old version get rebuilt instead of reused.
-  const BUILD = chrome.runtime.getManifest().version;
+  const BUILD = browser.runtime.getManifest().version;
   // After the extension is reloaded, the old copy of this script keeps running in open
   // tabs with a dead connection. It must stop touching the page.
   const alive = () => {
     try {
-      return !!chrome.runtime.id;
+      return !!browser.runtime.id;
     } catch (_) {
       return false;
     }
   };
+
+  // YouTube's menus close on Escape but check the legacy keyCode too, which Firefox's
+  // KeyboardEvent constructor may ignore. Build the event so both key and keyCode are 27.
+  function escapeKeyEvent() {
+    const init = { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true };
+    const ev = new KeyboardEvent("keydown", init);
+    if (ev.keyCode === 27) return ev;
+    // Older Firefox ignores keyCode/which in the init dict: build the event in the page's
+    // realm and define the legacy fields there, which is what YouTube's handlers read.
+    try {
+      const pageWin = window.wrappedJSObject;
+      const pageEv = pageWin ? new pageWin.KeyboardEvent("keydown", init) : ev;
+      if (pageEv.keyCode !== 27) {
+        Object.defineProperty(pageEv, "keyCode", { get: () => 27, configurable: true });
+        Object.defineProperty(pageEv, "which", { get: () => 27, configurable: true });
+      }
+      return pageEv;
+    } catch (_) {
+      return ev;
+    }
+  }
 
   const ICON_DL = "M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z";
   const ICON_LIST = "M4 6h12v2H4zm0 5h12v2H4zm0 5h8v2H4zm14-2 4 3-4 3z";
@@ -55,7 +76,7 @@
 
   function send(url, format, opts = {}) {
     if (!url) return toast("Couldn't find the video for this menu");
-    chrome.runtime.sendMessage({ type: "download", url, format, ...opts });
+    browser.runtime.sendMessage({ type: "download", url, format, ...opts }).catch(() => {});
     toast(`${format.toUpperCase()}${opts.playlist ? " playlist" : opts.section ? " clip" : ""} download started`);
   }
 
@@ -419,7 +440,7 @@
     clip = null;
   }
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  browser.runtime.onMessage.addListener((msg) => {
     if (msg.type === "openClip") startClip(msg.url);
   });
   // A clip started from a feed opens the video first; pick it up once the player is ready.
@@ -447,7 +468,7 @@
   );
 
   function closeYtPopup() {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+    document.dispatchEvent(escapeKeyEvent());
   }
 
   // Rows for a menu: "Stash" for the video, "Whole playlist" when there is one.
@@ -572,10 +593,9 @@
 
   // Close YouTube's player menu the way it expects (Escape), so its open/closed state stays in sync.
   function closePlayerMenu(cm) {
-    const opts = { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true };
-    (cm.querySelector(".ytp-menuitem") || cm).dispatchEvent(new KeyboardEvent("keydown", opts));
+    (cm.querySelector(".ytp-menuitem") || cm).dispatchEvent(escapeKeyEvent());
     setTimeout(() => {
-      if (getComputedStyle(cm).display !== "none") document.dispatchEvent(new KeyboardEvent("keydown", opts));
+      if (getComputedStyle(cm).display !== "none") document.dispatchEvent(escapeKeyEvent());
     }, 50);
   }
 

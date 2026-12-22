@@ -1,3 +1,4 @@
+// StacherQuick (Firefox): background event page.
 const HOST = "com.stacherquick.host";
 const FORMATS = { mp4: "MP4 (video)", mp3: "MP3 (audio)", wav: "WAV (audio)" };
 const AUDIO = new Set(["mp3", "wav"]);
@@ -6,7 +7,7 @@ const CTX = ["link", "page", "video", "frame"];
 
 // ---------- settings ----------
 async function getSettings() {
-  const s = await chrome.storage.local.get([
+  const s = await browser.storage.local.get([
     "mode", "folder", "audioFolder", "audioSame", "lastFolder",
     "cookiesSource", "cookiesFile", "cookiesAlways", "lastFormat",
   ]);
@@ -22,25 +23,27 @@ async function getSettings() {
 }
 
 // ---------- context menu ----------
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.removeAll(() => {
-    const add = (o) => chrome.contextMenus.create({ contexts: CTX, documentUrlPatterns: YT_PATTERNS, ...o });
-    add({ id: "sq-root", title: "Stash" });
-    for (const [id, title] of Object.entries(FORMATS)) add({ id: "sq-" + id, parentId: "sq-root", title });
-    add({ id: "sq-sep1", parentId: "sq-root", type: "separator" });
-    add({ id: "sq-pl", parentId: "sq-root", title: "Whole playlist" });
-    for (const [id, title] of Object.entries(FORMATS)) add({ id: "sq-pl-" + id, parentId: "sq-pl", title });
-    add({ id: "sq-clip", parentId: "sq-root", title: "Clip a section…" });
-  });
+browser.runtime.onInstalled.addListener(async () => {
+  await browser.contextMenus.removeAll();
+  const add = (o) => browser.contextMenus.create({ contexts: CTX, documentUrlPatterns: YT_PATTERNS, ...o });
+  add({ id: "sq-root", title: "Stash" });
+  for (const [id, title] of Object.entries(FORMATS)) add({ id: "sq-" + id, parentId: "sq-root", title });
+  add({ id: "sq-sep1", parentId: "sq-root", type: "separator" });
+  add({ id: "sq-pl", parentId: "sq-root", title: "Whole playlist" });
+  for (const [id, title] of Object.entries(FORMATS)) add({ id: "sq-pl-" + id, parentId: "sq-pl", title });
+  add({ id: "sq-clip", parentId: "sq-root", title: "Clip a section…" });
 });
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+browser.contextMenus.onClicked.addListener((info, tab) => {
   const id = String(info.menuItemId);
-  const raw = info.linkUrl || info.pageUrl;
   if (id === "sq-clip") {
     const url = pickVideoUrl(info.linkUrl) || pickVideoUrl(info.pageUrl);
     if (!url) return notify("No video here", "Right-click a video, thumbnail or video page.");
-    return chrome.tabs.sendMessage(tab.id, { type: "openClip", url, samePage: !info.linkUrl || pickVideoUrl(info.pageUrl) === url });
+    if (!tab || tab.id == null) return;
+    browser.tabs
+      .sendMessage(tab.id, { type: "openClip", url, samePage: !info.linkUrl || pickVideoUrl(info.pageUrl) === url })
+      .catch(() => notify("Reload the YouTube tab", "Reload the page once so StacherQuick can clip there, then try again."));
+    return;
   }
   const pl = id.match(/^sq-pl-(\w+)$/);
   if (pl) {
@@ -56,8 +59,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 // ---------- keyboard shortcut ----------
-chrome.commands.onCommand.addListener(async (command) => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+browser.commands.onCommand.addListener(async (command) => {
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   const url = tab && pickVideoUrl(tab.url);
   if (!url) return notify("No video on this tab", "Open a YouTube video, then press the shortcut.");
   const s = await getSettings();
@@ -91,70 +94,66 @@ function pickPlaylistUrl(raw) {
 }
 
 // ---------- messages from page script / popup ----------
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+// In Firefox, returning a Promise from runtime.onMessage sends its resolved value as the reply.
+browser.runtime.onMessage.addListener((msg) => handleMessage(msg));
+
+async function handleMessage(msg) {
   switch (msg.type) {
     case "download": {
       const url = msg.playlist ? pickPlaylistUrl(msg.url) : pickVideoUrl(msg.url);
       if (url) startDownload({ url, kind: msg.format, playlist: !!msg.playlist, section: msg.section || null });
-      reply({ ok: !!url });
-      return;
+      return { ok: !!url };
     }
     case "cancel":
       cancelJob(msg.id);
-      reply({ ok: true });
-      return;
+      return { ok: true };
     case "retry":
-      retryJob(msg.id).then(() => reply({ ok: true }));
-      return true;
+      await retryJob(msg.id);
+      return { ok: true };
     case "pickFolder":
-      oneShot({ action: "pickFolder", initial: msg.initial, title: msg.title }).then(reply);
-      return true;
+      return oneShot({ action: "pickFolder", initial: msg.initial, title: msg.title });
     case "pickFile":
-      oneShot({ action: "pickFile", initial: msg.initial }).then(reply);
-      return true;
+      return oneShot({ action: "pickFile", initial: msg.initial });
     case "reveal":
-      oneShot({ action: "reveal", path: msg.path, folder: msg.folder }).then(reply);
-      return true;
+      return oneShot({ action: "reveal", path: msg.path, folder: msg.folder });
     case "open":
-      oneShot({ action: "open", path: msg.path }).then(reply);
-      return true;
+      return oneShot({ action: "open", path: msg.path });
     case "ping":
-      oneShot({ action: "ping" }).then(reply);
-      return true;
+      return oneShot({ action: "ping" });
     case "ytdlpStatus":
-      ytdlpStatus(msg.force).then(reply);
-      return true;
-    case "ytdlpUpdate":
-      oneShot({ action: "ytdlpUpdate" }).then(async (r) => {
-        if (r && r.current) await chrome.storage.local.set({ ytdlp: { ...r, ts: Date.now() } });
-        reply(r);
-      });
-      return true;
+      return ytdlpStatus(msg.force);
+    case "ytdlpUpdate": {
+      const r = await oneShot({ action: "ytdlpUpdate" });
+      if (r && r.current) await browser.storage.local.set({ ytdlp: { ...r, ts: Date.now() } });
+      return r;
+    }
     case "openShortcuts":
-      chrome.tabs.create({ url: "chrome://extensions/shortcuts" });
-      reply({ ok: true });
-      return;
+      try {
+        await browser.commands.openShortcutSettings();
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: String((e && e.message) || e) };
+      }
   }
-});
+}
 
-function oneShot(payload) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendNativeMessage(HOST, payload, (res) => {
-      if (chrome.runtime.lastError) resolve({ type: "error", error: chrome.runtime.lastError.message });
-      else resolve(res);
-    });
-  });
+async function oneShot(payload) {
+  try {
+    return await browser.runtime.sendNativeMessage(HOST, payload);
+  } catch (e) {
+    return { type: "error", error: (e && e.message) || String(e) };
+  }
 }
 
 // yt-dlp version check, cached for 12 hours.
 async function ytdlpStatus(force) {
-  const { ytdlp } = await chrome.storage.local.get("ytdlp");
+  const { ytdlp } = await browser.storage.local.get("ytdlp");
   if (!force && ytdlp && Date.now() - ytdlp.ts < 12 * 3600 * 1000) return ytdlp;
   const r = await oneShot({ action: "ytdlpStatus" });
   if (r && r.current) {
     const val = { ...r, ts: Date.now() };
-    await chrome.storage.local.set({ ytdlp: val });
-    if (r.updateAvailable) chrome.action.setBadgeText({ text: "↑" });
+    await browser.storage.local.set({ ytdlp: val });
+    if (r.updateAvailable) browser.action.setBadgeText({ text: "↑" }).catch(() => {});
     return val;
   }
   return r;
@@ -162,25 +161,34 @@ async function ytdlpStatus(force) {
 
 // ---------- download jobs (shown in popup) ----------
 const ports = new Map(); // job id -> native port
+// An open native port keeps Firefox's event page alive while a download runs.
+// Job writes are chained so progress from two downloads can't overwrite each other.
+let jobWrites = Promise.resolve();
 
-async function updateJob(id, patch) {
-  const { jobs = [] } = await chrome.storage.local.get("jobs");
-  const i = jobs.findIndex((j) => j.id === id);
-  if (i >= 0) Object.assign(jobs[i], patch);
-  else jobs.unshift({ id, ...patch });
-  await chrome.storage.local.set({ jobs: jobs.slice(0, 25) });
-  updateBadge(jobs);
+function updateJob(id, patch) {
+  jobWrites = jobWrites
+    .then(async () => {
+      const { jobs = [] } = await browser.storage.local.get("jobs");
+      const i = jobs.findIndex((j) => j.id === id);
+      if (i >= 0) Object.assign(jobs[i], patch);
+      else jobs.unshift({ id, ...patch });
+      const trimmed = jobs.slice(0, 25);
+      await browser.storage.local.set({ jobs: trimmed });
+      updateBadge(trimmed);
+    })
+    .catch(() => {});
+  return jobWrites;
 }
 
 async function getJob(id) {
-  const { jobs = [] } = await chrome.storage.local.get("jobs");
+  const { jobs = [] } = await browser.storage.local.get("jobs");
   return jobs.find((j) => j.id === id);
 }
 
 function updateBadge(jobs) {
   const active = jobs.filter((j) => j.status === "downloading" || j.status === "waiting").length;
-  chrome.action.setBadgeBackgroundColor({ color: "#e53935" });
-  chrome.action.setBadgeText({ text: active ? String(active) : "" });
+  browser.action.setBadgeBackgroundColor({ color: "#e53935" }).catch(() => {});
+  browser.action.setBadgeText({ text: active ? String(active) : "" }).catch(() => {});
 }
 
 function folderFor(s, kind) {
@@ -193,7 +201,7 @@ async function startDownload(job, existingId) {
   const s = await getSettings();
   const { folder, saveAs } = folderFor(s, job.kind);
   const id = existingId || Date.now() + "-" + Math.random().toString(36).slice(2, 6);
-  chrome.storage.local.set({ lastFormat: job.kind });
+  browser.storage.local.set({ lastFormat: job.kind });
   const title = job.title || (await fetchTitle(job.url, job.playlist));
   await updateJob(id, {
     url: job.url, kind: job.kind, playlist: !!job.playlist, section: job.section || null, title,
@@ -203,9 +211,9 @@ async function startDownload(job, existingId) {
 
   let port;
   try {
-    port = chrome.runtime.connectNative(HOST);
+    port = browser.runtime.connectNative(HOST);
   } catch (e) {
-    return fail(id, String(e));
+    return fail(id, String((e && e.message) || e));
   }
   ports.set(id, port);
   let finished = false;
@@ -217,9 +225,9 @@ async function startDownload(job, existingId) {
   port.onMessage.addListener((m) => {
     if (m.type === "started") {
       updateJob(id, { status: "downloading", folder: m.folder });
-      if (!folder) chrome.storage.local.set({ lastFolder: m.folder });
+      if (!folder) browser.storage.local.set({ lastFolder: m.folder });
       // "Set folders" mode but this kind had no folder yet: the first pick becomes it.
-      if (saveAs) chrome.storage.local.set({ [saveAs]: m.folder });
+      if (saveAs) browser.storage.local.set({ [saveAs]: m.folder });
     } else if (m.type === "progress") {
       updateJob(id, { percent: m.percent, stage: m.stage || "", item: m.item || 0, total: m.total || 0 });
     } else if (m.type === "done") {
@@ -239,24 +247,36 @@ async function startDownload(job, existingId) {
   });
   port.onDisconnect.addListener(() => {
     ports.delete(id);
-    if (!finished) fail(id, chrome.runtime.lastError ? chrome.runtime.lastError.message : "The helper closed unexpectedly.");
+    if (!finished) {
+      const msg =
+        (port.error && port.error.message) ||
+        (browser.runtime.lastError && browser.runtime.lastError.message) ||
+        "The helper closed unexpectedly.";
+      fail(id, msg);
+    }
   });
-  port.postMessage({
-    action: "download",
-    url: job.url,
-    format: job.kind,
-    playlist: !!job.playlist,
-    section: job.section || null,
-    folder,
-    lastFolder: s.lastFolder || s.folder,
-    cookies: s.cookies,
-  });
+  try {
+    port.postMessage({
+      action: "download",
+      url: job.url,
+      format: job.kind,
+      playlist: !!job.playlist,
+      section: job.section || null,
+      folder,
+      lastFolder: s.lastFolder || s.folder,
+      cookies: s.cookies,
+    });
+  } catch (e) {
+    ports.delete(id);
+    fail(id, (e && e.message) || String(e));
+  }
 }
 
 function cancelJob(id) {
   const port = ports.get(id);
-  if (port) port.postMessage({ action: "cancel" });
-  else updateJob(id, { status: "cancelled" });
+  if (port) {
+    try { port.postMessage({ action: "cancel" }); } catch (_) { updateJob(id, { status: "cancelled" }); }
+  } else updateJob(id, { status: "cancelled" });
 }
 
 async function retryJob(id) {
@@ -279,8 +299,15 @@ async function fetchTitle(url, playlist) {
 }
 
 function notify(title, message) {
-  chrome.notifications.create({ type: "basic", iconUrl: "icons/128.png", title, message: message || "" });
+  browser.notifications
+    .create({
+      type: "basic",
+      iconUrl: browser.runtime.getURL("icons/128.png"),
+      title,
+      message: message || "",
+    })
+    .catch(() => {});
 }
 
 // Check yt-dlp once when the browser starts.
-chrome.runtime.onStartup.addListener(() => ytdlpStatus(false));
+browser.runtime.onStartup.addListener(() => ytdlpStatus(false));

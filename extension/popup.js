@@ -1,5 +1,7 @@
 const $ = (s) => document.querySelector(s);
-const send = (m) => chrome.runtime.sendMessage(m);
+const send = (m) =>
+  browser.runtime.sendMessage(m).catch((e) => ({ type: "error", error: (e && e.message) || String(e) }));
+const YT_ORIGINS = ["*://*.youtube.com/*", "*://youtu.be/*"];
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -13,9 +15,27 @@ function btn(label, onClick, cls = "small") {
   return b;
 }
 
+// ---------------- host permission (Firefox lets users grant/revoke YouTube access) ----------------
+async function renderPermission() {
+  let ok = true;
+  try {
+    ok = await browser.permissions.contains({ origins: YT_ORIGINS });
+  } catch (_) {
+    ok = true;
+  }
+  $("#permBanner").hidden = ok;
+  return ok;
+}
+$("#grantBtn").addEventListener("click", () => {
+  // Called straight from the click so Firefox treats it as a user action.
+  browser.permissions.request({ origins: YT_ORIGINS }).then(renderPermission, renderPermission);
+});
+browser.permissions.onAdded.addListener(renderPermission);
+browser.permissions.onRemoved.addListener(renderPermission);
+
 // ---------------- settings ----------------
 async function renderSettings() {
-  const s = await chrome.storage.local.get([
+  const s = await browser.storage.local.get([
     "mode", "folder", "audioFolder", "audioSame", "cookiesSource", "cookiesFile", "cookiesAlways", "lastFormat",
   ]);
   const mode = s.mode || "folder";
@@ -61,54 +81,66 @@ async function renderSettings() {
 
 document.querySelectorAll(".seg button").forEach((b) =>
   b.addEventListener("click", async () => {
-    await chrome.storage.local.set({ mode: b.dataset.mode });
+    await browser.storage.local.set({ mode: b.dataset.mode });
     renderSettings();
   })
 );
 
 async function pickInto(key, title) {
-  const cur = (await chrome.storage.local.get(key))[key];
+  const cur = (await browser.storage.local.get(key))[key];
   const res = await send({ type: "pickFolder", initial: cur, title });
   if (res && res.folder) {
     const patch = { [key]: res.folder, mode: "folder" };
     if (key === "audioFolder") patch.audioSame = false;
-    await chrome.storage.local.set(patch);
+    await browser.storage.local.set(patch);
   }
   renderSettings();
 }
 $("#pickVideo").addEventListener("click", () => pickInto("folder", "Folder for videos (MP4)"));
 $("#pickAudio").addEventListener("click", () => pickInto("audioFolder", "Folder for audio (MP3 / WAV)"));
 $("#resetAudio").addEventListener("click", async () => {
-  await chrome.storage.local.set({ audioSame: true });
+  await browser.storage.local.set({ audioSame: true });
   renderSettings();
 });
 for (const [id, key] of [["#videoPath", "folder"], ["#audioPath", "audioFolder"]]) {
   $(id).addEventListener("click", async () => {
-    const v = (await chrome.storage.local.get(key))[key];
+    const v = (await browser.storage.local.get(key))[key];
     if (v && !$(id).classList.contains("dim")) send({ type: "reveal", folder: v });
   });
 }
 
 $("#cookieSource").addEventListener("change", async (e) => {
   const v = e.target.value;
-  await chrome.storage.local.set({ cookiesSource: v });
-  if (v === "file" && !(await chrome.storage.local.get("cookiesFile")).cookiesFile) pickCookieFile();
+  await browser.storage.local.set({ cookiesSource: v });
+  if (v === "file" && !(await browser.storage.local.get("cookiesFile")).cookiesFile) pickCookieFile();
   renderSettings();
 });
 async function pickCookieFile() {
-  const cur = (await chrome.storage.local.get("cookiesFile")).cookiesFile;
+  const cur = (await browser.storage.local.get("cookiesFile")).cookiesFile;
   const res = await send({ type: "pickFile", initial: cur });
-  if (res && res.file) await chrome.storage.local.set({ cookiesFile: res.file });
+  if (res && res.file) await browser.storage.local.set({ cookiesFile: res.file });
   renderSettings();
 }
 $("#pickCookieFile").addEventListener("click", pickCookieFile);
-$("#cookieAlways").addEventListener("change", (e) => chrome.storage.local.set({ cookiesAlways: e.target.checked }));
+$("#cookieAlways").addEventListener("change", (e) => browser.storage.local.set({ cookiesAlways: e.target.checked }));
 
-$("#shortcuts").addEventListener("click", () => send({ type: "openShortcuts" }));
-chrome.commands.getAll((cmds) => {
-  const c = cmds.find((x) => x.name === "download-last");
-  $("#kbd").textContent = (c && c.shortcut) || "Not set";
+// Firefox 137+ can open its Manage Extension Shortcuts page directly.
+$("#shortcuts").addEventListener("click", async () => {
+  if (browser.commands.openShortcutSettings) {
+    try {
+      await browser.commands.openShortcutSettings();
+      return;
+    } catch (_) {}
+  }
+  send({ type: "openShortcuts" });
 });
+browser.commands
+  .getAll()
+  .then((cmds) => {
+    const c = cmds.find((x) => x.name === "download-last");
+    $("#kbd").textContent = (c && c.shortcut) || "Not set";
+  })
+  .catch(() => {});
 
 // ---------------- jobs ----------------
 const TAG = (j) => [j.kind.toUpperCase(), j.playlist ? "PLAYLIST" : "", j.section ? "CLIP" : ""].filter(Boolean).join(" · ");
@@ -131,7 +163,7 @@ function statusText(j) {
 }
 
 async function renderJobs() {
-  const { jobs = [] } = await chrome.storage.local.get("jobs");
+  const { jobs = [] } = await browser.storage.local.get("jobs");
   const ul = $("#jobs");
   ul.textContent = "";
   $("#empty").hidden = jobs.length > 0;
@@ -167,8 +199,8 @@ async function renderJobs() {
 }
 
 $("#clear").addEventListener("click", async () => {
-  const { jobs = [] } = await chrome.storage.local.get("jobs");
-  await chrome.storage.local.set({ jobs: jobs.filter((j) => j.status === "downloading" || j.status === "waiting") });
+  const { jobs = [] } = await browser.storage.local.get("jobs");
+  await browser.storage.local.set({ jobs: jobs.filter((j) => j.status === "downloading" || j.status === "waiting") });
 });
 
 // ---------------- yt-dlp version ----------------
@@ -201,10 +233,12 @@ $("#updateBtn").addEventListener("click", async () => {
 });
 
 // ---------------- init ----------------
-chrome.storage.onChanged.addListener((changes) => {
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
   if (changes.jobs) renderJobs();
   if (Object.keys(changes).some((k) => k !== "jobs" && k !== "ytdlp")) renderSettings();
 });
+renderPermission();
 renderSettings();
 renderJobs();
 checkYtdlp(false);
@@ -213,8 +247,8 @@ send({ type: "ping" }).then((r) => {
   const ok = r && r.type === "pong" && r.ytdlp && r.ffmpeg;
   $("#health").className = "dot " + (ok ? "ok" : "bad");
   $("#health").title = ok
-    ? "Helper connected · " + ({ stacher: "using Stacher's yt-dlp", own: "using StacherQuick\tools", path: "using yt-dlp from PATH" }[r.from] || "ready")
+    ? "Helper connected · " + ({ stacher: "using Stacher's yt-dlp", own: "using StacherQuick tools", path: "using yt-dlp from PATH" }[r.from] || "ready")
     : r && r.type === "pong"
-    ? "Helper connected, but " + (!r.ytdlp ? "yt-dlp" : "ffmpeg") + " wasn't found. Run setup.bat again."
-    : "Helper not reachable: " + ((r && r.error) || "run setup.bat");
+    ? "Helper connected, but " + (!r.ytdlp ? "yt-dlp" : "ffmpeg") + " wasn't found. Run setup again."
+    : "Helper not reachable: " + ((r && r.error) || "run setup");
 });
