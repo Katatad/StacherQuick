@@ -1,4 +1,4 @@
-# StacherQuick setup: points the browser at the helper and makes sure yt-dlp + ffmpeg exist.
+# StacherQuick (Firefox) setup: points Firefox at the helper and makes sure yt-dlp + ffmpeg exist.
 # Run with setup.bat (no admin needed; everything goes in your user account).
 # -Yes: never prompt (downloads yt-dlp/ffmpeg/deno if missing). For scripts and AI agents.
 param([switch]$Yes)
@@ -7,9 +7,11 @@ $root = $PSScriptRoot
 $hostDir = Join-Path $root "host"
 $tools = Join-Path $root "tools"
 $stacher = Join-Path $env:USERPROFILE ".stacher"
+$hostName = "com.stacherquick.host"
+$addonId = "{5f3c1e2a-9b7d-4a6e-8c0f-2d1b3a4c5e6f}"   # must match browser_specific_settings.gecko.id in extension\manifest.json
 
 function Say($t, $c = "Gray") { Write-Host $t -ForegroundColor $c }
-Say "`nStacherQuick setup`n" Cyan
+Say "`nStacherQuick setup (Firefox)`n" Cyan
 
 # 1. Python (needs tkinter for the folder picker)
 $py = $null
@@ -27,22 +29,25 @@ if (-not $py) {
     exit 1
 }
 Say "Python: $py" Green
-Set-Content -Path (Join-Path $hostDir "host.bat") -Encoding ASCII -Value "@echo off`r`n`"$py`" -u `"%~dp0host.py`" %*"
+$hostBat = Join-Path $hostDir "host.bat"
+Set-Content -Path $hostBat -Encoding ASCII -Value "@echo off`r`n`"$py`" -u `"%~dp0host.py`" %*"
 
-# 2. Register the helper with every Chromium browser
-$json = Join-Path $hostDir "com.stacherquick.host.json"
-$keys = @(
-    "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.stacherquick.host",        # Chrome, Opera, Vivaldi
-    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.stacherquick.host",
-    "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.stacherquick.host",
-    "HKCU:\Software\Chromium\NativeMessagingHosts\com.stacherquick.host",
-    "HKCU:\Software\Vivaldi\NativeMessagingHosts\com.stacherquick.host"
-)
-foreach ($k in $keys) {
-    New-Item -Path $k -Force | Out-Null
-    Set-ItemProperty -Path $k -Name "(default)" -Value $json
+# 2. Write the Firefox native messaging manifest (absolute path to host.bat) and register it.
+#    Firefox on Windows looks in HKCU\Software\Mozilla\NativeMessagingHosts\<name>.
+$json = Join-Path $hostDir "$hostName.json"
+$manifest = [ordered]@{
+    name               = $hostName
+    description        = "StacherQuick - runs Stacher7's yt-dlp"
+    path               = $hostBat
+    type               = "stdio"
+    allowed_extensions = @($addonId)
 }
-Say "Helper registered for Chrome, Brave, Edge, Opera, Vivaldi, Chromium." Green
+$jsonText = $manifest | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText($json, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
+$reg = "HKCU:\Software\Mozilla\NativeMessagingHosts\$hostName"
+New-Item -Path $reg -Force | Out-Null
+Set-ItemProperty -Path $reg -Name "(default)" -Value $json
+Say "Helper registered for Firefox (and other Firefox-based browsers)." Green
 
 # 3. yt-dlp / ffmpeg / deno
 function Have($name) {
@@ -80,12 +85,16 @@ if (Test-Path (Join-Path $stacher "yt-dlp.exe")) {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         Say "Tools installed in $tools" Green
     } else {
-        Say "Skipped. Install Stacher7, or put yt-dlp.exe and ffmpeg.exe in $tools, then reload the extension." Yellow
+        Say "Skipped. Install Stacher7, or put yt-dlp.exe and ffmpeg.exe in $tools, then reload the add-on." Yellow
     }
 }
 
-Say "`nDone. Now load the extension:" Cyan
-Say "  1. Open brave://extensions (or chrome://extensions, edge://extensions)"
-Say "  2. Turn on Developer mode"
-Say "  3. Load unpacked -> pick the 'extension' folder in $root"
-Say "  4. Click the StacherQuick icon: the dot should be green.`n"
+Say "`nDone. Now load the add-on in Firefox:" Cyan
+Say "  1. Open about:debugging#/runtime/this-firefox"
+Say "  2. Click 'Load Temporary Add-on...'"
+Say "  3. Pick the file $(Join-Path $root 'extension\manifest.json')"
+Say "  4. Click the StacherQuick icon in the toolbar: the dot should be green."
+Say "     If a banner asks for YouTube access, click Allow, then reload any open YouTube tabs.`n"
+Say "Note: Firefox removes temporary add-ons when it closes. To keep it permanently, sign it on" DarkGray
+Say "addons.mozilla.org (unlisted) or use Firefox Developer Edition / Nightly / ESR with" DarkGray
+Say "xpinstall.signatures.required set to false in about:config.`n" DarkGray
